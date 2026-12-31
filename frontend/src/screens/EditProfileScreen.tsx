@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -90,7 +90,10 @@ export default function EditProfileScreen({ navigation }: Props) {
   // True while the CityPicker dropdown is open → raise this field's z-index so
   // the open list paints above the following sibling fields ("Radio de
   // búsqueda", etc.) instead of appearing behind them on web.
-  const [cityDropdownOpen, setCityDropdownOpen] = useState(false);
+  // Scroll container ref, handed to CityPicker so the location field scrolls
+  // itself into view when the suggestion list opens (keeps it above the
+  // on-screen keyboard on mobile).
+  const scrollRef = useRef<ScrollView>(null);
 
   // The useState initializers above only read the session ONCE, at mount. If the
   // session gets hydrated after this screen is already mounted (e.g. the user
@@ -107,6 +110,17 @@ export default function EditProfileScreen({ navigation }: Props) {
     setLongitude(session.longitude ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionLocationKey]);
+
+  // Same re-sync for the birth date: the session stores it as ISO
+  // (`1991-06-20T00:00:00.000Z`) while the <input type="date"> only accepts
+  // YYYY-MM-DD. Without this, a session refresh (or saving a new date) left the
+  // field showing the stale value until a full reload.
+  const sessionBornDateKey = `${session.userId}|${session.bornDate ?? ''}`;
+  useEffect(() => {
+    const normalized = toDateInputValue(session.bornDate);
+    if (normalized) setBornDate(normalized);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionBornDateKey]);
 
   // Account deletion (right to erasure)
   const [deleteVisible, setDeleteVisible] = useState(false);
@@ -191,10 +205,18 @@ export default function EditProfileScreen({ navigation }: Props) {
         setSession({
           userId: session.userId,
           name: updated.name ?? name,
-          photo: updated.photo_url ?? session.photo,
+          // PATCH /api/users/me responds with camelCase keys (`photo`, `bornDate`,
+          // `phoneNumber`), unlike the DB row shape. Reading updated.photo_url /
+          // updated.born_date returned undefined and silently fell back to the
+          // stale session value, so the field kept showing the OLD birth date
+          // after saving until a full browser reload.
+          photo: updated.photo ?? session.photo,
           bio: updated.bio ?? bio,
-          bornDate: updated.born_date ?? session.bornDate,
-          phoneNumber: updated.phone_number ?? session.phoneNumber,
+          // Normalize to YYYY-MM-DD: the API returns the ISO datetime
+          // (`1985-11-11T00:00:00.000Z`) and <input type="date"> only accepts
+          // the date part.
+          bornDate: toDateInputValue(updated.bornDate ?? session.bornDate),
+          phoneNumber: updated.phoneNumber ?? session.phoneNumber,
           email: updated.email ?? session.email,
           token: session.token,
           refreshToken: session.refreshToken,
@@ -256,6 +278,7 @@ export default function EditProfileScreen({ navigation }: Props) {
       behavior={Platform.OS === 'web' ? undefined : 'padding'}
     >
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         scrollEnabled={!deleteVisible}
@@ -349,7 +372,7 @@ export default function EditProfileScreen({ navigation }: Props) {
           />
         </View>
 
-        <View style={[styles.field, cityDropdownOpen && styles.fieldRaised]}>
+        <View style={styles.field}>
           <Text style={styles.label}>{t('editProfile.location')}</Text>
           <CityPicker
             value={location}
@@ -357,10 +380,9 @@ export default function EditProfileScreen({ navigation }: Props) {
             onSelectCity={(city) => { setLatitude(city.lat); setLongitude(city.lon); }}
             biasLat={latitude}
             biasLon={longitude}
-            onOpenChange={setCityDropdownOpen}
-            /* Inline: an absolute overlay collided with the "Radio de búsqueda"
-               field right below. In flow it pushes the form down instead. */
-            inline
+            /* Suggestions render inline (in flow), pushing the fields below down,
+               and the field scrolls itself into view while the list is open. */
+            scrollContainerRef={scrollRef}
           />
         </View>
 
@@ -559,13 +581,6 @@ const styles = StyleSheet.create({
   },
   field: {
     marginBottom: 24,
-  },
-  // Lifts the location field (and its inline suggestion list) above the
-  // following fields, whose pressables each create a stacking context at
-  // z-index 0 on react-native-web — without this the list paints UNDER the
-  // "Radio de búsqueda" chips even though it is laid out above them.
-  fieldRaised: {
-    zIndex: 10,
   },
   label: {
     fontSize: 13,
