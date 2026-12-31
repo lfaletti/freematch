@@ -9,6 +9,8 @@ import {
   ActivityIndicator,
   Keyboard,
   Platform,
+  ScrollView,
+  findNodeHandle,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { colors } from '../theme/colors';
@@ -31,13 +33,20 @@ interface Props {
   /** Called with true when the dropdown opens, false when it closes. */
   onOpenChange?: (open: boolean) => void;
   /**
-   * When true the result list is rendered inline in the document flow (pushing
-   * the following fields down) instead of as an absolutely-positioned overlay.
-   * Use this inside scroll containers where an overlay would collide with the
-   * next field (e.g. the registration form, where the radius chips sit right
-   * below the location input).
+   * Kept for backwards compatibility; suggestions are now ALWAYS inline (in the
+   * document flow, pushing the following fields down). This follows the UX
+   * guidance that an autocomplete list must sit directly under its input and
+   * never be an overlay floating above sibling fields.
    */
   inline?: boolean;
+  /**
+   * Enclosing ScrollView ref. When provided, the field scrolls itself into view
+   * as soon as the suggestion list opens so the on-screen keyboard never covers
+   * the suggestions (mobile keeps only ~40% of the viewport once it is up).
+   */
+  scrollContainerRef?: React.RefObject<ScrollView | null>;
+  /** Vertical space (px) kept above the field when scrolling it into view. */
+  scrollOffset?: number;
   /**
    * Optional bias coordinates from the user's profile (the centroid of the city
    * they previously chose). Used to rank nearby cities first on Geoapify. The
@@ -147,11 +156,13 @@ export default function CityPicker({
   onSelectCity,
   placeholder,
   onOpenChange,
-  inline = false,
+  scrollContainerRef,
+  scrollOffset = 24,
   biasLat,
   biasLon,
 }: Props) {
   const { t } = useTranslation();
+  const containerRef = useRef<View>(null);
   const [query, setQuery] = useState(value);
   const [results, setResults] = useState<City[]>([]);
   const [loading, setLoading] = useState(false);
@@ -229,6 +240,26 @@ export default function CityPicker({
     onOpenChange?.(false);
   }, [onOpenChange]);
 
+  // Keep the input near the top of the usable area while the list is open, so
+  // the keyboard cannot hide the suggestions. Same idea as the Google/Maps and
+  // Instagram mobile autocompletes: input pinned up top, list grows under it.
+  const scrollFieldIntoView = useCallback(() => {
+    const scrollRef = scrollContainerRef?.current;
+    const node = containerRef.current;
+    if (!scrollRef || !node) return;
+    const scrollHandle = findNodeHandle(scrollRef);
+    if (!scrollHandle) return;
+    node.measureLayout(
+      scrollHandle,
+      (_x: number, y: number) => {
+        scrollRef.scrollTo({ y: Math.max(0, y - scrollOffset), animated: true });
+      },
+      () => {
+        /* measurement unavailable (e.g. web before layout) — skip silently */
+      },
+    );
+  }, [scrollContainerRef, scrollOffset]);
+
   const handleSelect = (city: City) => {
     setQuery(city.display);
     onChange(city.display);
@@ -239,8 +270,14 @@ export default function CityPicker({
 
   const dropdownOpen = showDropdown && results.length > 0;
 
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const timer = setTimeout(scrollFieldIntoView, 80);
+    return () => clearTimeout(timer);
+  }, [dropdownOpen, scrollFieldIntoView]);
+
   return (
-    <View style={[styles.container, !inline && styles.containerOverlay]}>
+    <View ref={containerRef} style={styles.container}>
       <TextInput
         style={styles.input}
         value={query}
@@ -268,7 +305,7 @@ export default function CityPicker({
       )}
 
       {dropdownOpen && (
-        <View style={[styles.dropdown, inline && styles.dropdownInline]}>
+        <View style={styles.dropdown}>
           <FlatList
             data={results}
             keyboardShouldPersistTaps="handled"
@@ -279,7 +316,7 @@ export default function CityPicker({
                 <Text style={styles.resultText}>{item.display}</Text>
               </TouchableOpacity>
             )}
-            style={[styles.list, inline && styles.listInline]}
+            style={styles.list}
           />
         </View>
       )}
@@ -288,18 +325,12 @@ export default function CityPicker({
 }
 
 const styles = StyleSheet.create({
+  // Plain block in the document flow: no position, no z-index. The suggestions
+  // are a normal sibling of the input and intrinsically push the following
+  // fields (radius chips, age range) down. Fighting react-native-web stacking
+  // contexts with z-index was the root cause of the earlier overlap bug.
   container: {
-    position: 'relative',
-  },
-  // Overlay mode only: lift the whole subtree so the absolutely-positioned
-  // list paints above the sibling fields that follow it in the ScrollView.
-  // NOTE: zIndex on this container creates a stacking context on web which
-  // also CLIPS stacking to the container box — that is exactly what made the
-  // inline variant render underneath the following field. So it lives on the
-  // container only in overlay mode.
-  containerOverlay: {
-    zIndex: 9999,
-    elevation: 9999,
+    width: '100%',
   },
   input: {
     backgroundColor: colors.surface,
@@ -317,41 +348,16 @@ const styles = StyleSheet.create({
     top: 14,
   },
   dropdown: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: '100%',
     marginTop: 4,
     backgroundColor: '#222222',
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
-    zIndex: 9999,
-    elevation: 9999,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
+    overflow: 'hidden',
   },
-  dropdownInline: {
-    position: 'relative',
-    top: undefined,
-    left: undefined,
-    right: undefined,
-    // The list occupies real layout space (so it pushes the following fields
-    // down), but react-native-web's Pressable wrappers in the sibling fields
-    // create their own stacking contexts at z-index:0. Without an explicit
-    // z-index here the rows paint UNDER the "RADIO DE BÚSQUEDA" chips below
-    // even though they are laid out above them.
-    zIndex: 1,
-    elevation: 1,
-  },
+  // One row is ~45pt. Cap the list at ~3 visible rows (Algolia's mobile rule:
+  // 3–5 suggestions once the keyboard is open) and let it scroll internally.
   list: {
-    maxHeight: 220,
-  },
-  // One row is ~45pt. Cap inline lists at ~3 rows so the dropdown stays
-  // readable and the form keeps a sensible length.
-  listInline: {
     maxHeight: 156,
   },
   resultItem: {

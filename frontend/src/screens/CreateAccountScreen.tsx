@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -64,11 +64,10 @@ export default function CreateAccountScreen({ navigation }: Props) {
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [searchRadiusKm, setSearchRadiusKm] = useState(50);
-  // True while the CityPicker suggestion list is open. The location field is
-  // lifted above the following fields while open because react-native-web
-  // gives each field's pressables their own stacking context (z-index 0), so
-  // the inline list would otherwise paint UNDER the "Radio de búsqueda" chips.
-  const [cityDropdownOpen, setCityDropdownOpen] = useState(false);
+  // Scroll container ref, handed to CityPicker so the location field scrolls
+  // itself into view when the suggestion list opens (keeps it above the
+  // on-screen keyboard on mobile).
+  const scrollRef = useRef<ScrollView>(null);
 
   const handleLanguageChange = (lang: Language) => {
     setLanguageState(lang);
@@ -263,6 +262,7 @@ export default function CreateAccountScreen({ navigation }: Props) {
 
   return (
     <ScrollView
+      ref={scrollRef}
       style={styles.container}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
@@ -408,7 +408,7 @@ export default function CreateAccountScreen({ navigation }: Props) {
         />
       </View>
 
-      <View style={[styles.field, cityDropdownOpen && styles.fieldRaised]}>
+      <View style={styles.field}>
         <Text style={styles.label}>{t('createAccount.location')} <Text style={styles.required}>{t('common.required')}</Text></Text>
         <CityPicker
           value={location}
@@ -417,11 +417,9 @@ export default function CreateAccountScreen({ navigation }: Props) {
           placeholder={t('createAccount.locationPlaceholder')}
           biasLat={latitude}
           biasLon={longitude}
-          onOpenChange={setCityDropdownOpen}
-          /* Inline: the overlay dropdown used to float over the "Distancia
-             máxima" field right below it. In flow it pushes the rest of the
-             form down instead of overlapping. */
-          inline
+          /* Suggestions render inline (in flow), pushing the fields below down,
+             and the field scrolls itself into view while the list is open. */
+          scrollContainerRef={scrollRef}
         />
       </View>
 
@@ -643,12 +641,6 @@ const styles = StyleSheet.create({
   },
   field: {
     marginBottom: 20,
-  },
-  // Lifts the location field (and its inline suggestion list) above the
-  // following fields, whose pressables each create a stacking context at
-  // z-index 0 on react-native-web.
-  fieldRaised: {
-    zIndex: 10,
   },
   label: {
     fontSize: 13,
